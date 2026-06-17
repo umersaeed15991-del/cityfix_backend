@@ -9,6 +9,7 @@ const otpRoutes = require("./routes/otp.routes");
 const aiRoutes = require("./routes/ai.routes");
 const adminRoutes = require("./routes/admin.routes");
 const reviewRoutes = require("./routes/review.routes");
+const messageRoutes = require("./routes/message.routes");
 const speechRoutes = require("./routes/speech");
 
 const app = express();
@@ -24,6 +25,7 @@ app.use("/api/otp", otpRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/reviews", reviewRoutes);
+app.use("/api/messages", messageRoutes);
 app.use("/", speechRoutes);
 
 connectDB().then(() => {

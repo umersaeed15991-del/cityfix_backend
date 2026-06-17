@@ -8,6 +8,7 @@ const Admin = require("../models/Admin");
 const User = require("../models/User");
 const Complaint = require("../models/Complaint");
 const Review = require("../models/Review");
+const UserMessage = require("../models/UserMessage");
 const adminAuth = require("../middleware/adminAuth");
 const { sendComplaintToDepartmentEmail } = require("../services/emailService");
 
@@ -29,6 +30,19 @@ const mapReview = (review) => ({
   postedAt: review.postedAt,
   createdAt: review.createdAt,
   updatedAt: review.updatedAt,
+});
+
+const mapUserMessage = (message) => ({
+  id: message._id,
+  subject: message.subject || "Message from CityFix",
+  body: message.body || "",
+  userName: message.user?.name || "",
+  userEmail: message.user?.email || "",
+  adminName: message.admin?.name || "CityFix Admin",
+  adminEmail: message.admin?.email || "",
+  readAt: message.readAt,
+  createdAt: message.createdAt,
+  updatedAt: message.updatedAt,
 });
 
 const departmentEmailMap = [
@@ -280,6 +294,58 @@ router.delete("/users/:id", adminAuth, async (req, res) => {
       return res.status(404).json({ error: "User not found" });
     }
     return res.json({ message: "User deleted successfully" });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/messages", adminAuth, async (_req, res) => {
+  try {
+    const messages = await UserMessage.find({})
+      .sort({ createdAt: -1 })
+      .limit(200);
+    return res.json(messages.map(mapUserMessage));
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/messages", adminAuth, async (req, res) => {
+  try {
+    const userId = (req.body?.userId || "").toString().trim();
+    const subject =
+      (req.body?.subject || "Message from CityFix").toString().trim() ||
+      "Message from CityFix";
+    const body = (req.body?.body || "").toString().trim();
+
+    if (!userId || !body) {
+      return res.status(400).json({ error: "User and message are required" });
+    }
+
+    const user = await User.findById(userId).select("fullName email");
+    if (!user) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
+    const message = await UserMessage.create({
+      user: {
+        id: user._id,
+        name: user.fullName || "",
+        email: user.email,
+      },
+      admin: {
+        id: req.admin?.id,
+        name: req.admin?.name || "CityFix Admin",
+        email: req.admin?.email || "",
+      },
+      subject,
+      body,
+    });
+
+    return res.status(201).json({
+      message: "Message sent successfully",
+      data: mapUserMessage(message),
+    });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
