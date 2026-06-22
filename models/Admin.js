@@ -27,8 +27,13 @@ const adminSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ["ADMIN"],
+      enum: ["ADMIN", "DEPARTMENT_ADMIN"],
       default: "ADMIN",
+    },
+    department: {
+      type: String,
+      trim: true,
+      default: "",
     },
   },
   { collection: "admins", timestamps: true }

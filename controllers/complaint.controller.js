@@ -24,6 +24,16 @@ const createUniqueTrackingId = async () => {
 const exactEmailPattern = (email) =>
   new RegExp(`^${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
 
+const contactQuery = ({ email, phone }) => {
+  const filters = [];
+  const cleanEmail = (email || "").toString().trim();
+  const cleanPhone = (phone || "").toString().trim();
+  if (cleanEmail) filters.push({ "user.email": exactEmailPattern(cleanEmail) });
+  if (cleanPhone) filters.push({ "user.phone": cleanPhone });
+  if (!filters.length) return null;
+  return filters.length === 1 ? filters[0] : { $or: filters };
+};
+
 const normalizeStatus = (status) => {
   const value = (status || "").toString().trim();
   if (!value || /^submitted$/i.test(value)) return "Pending";
@@ -33,11 +43,13 @@ const normalizeStatus = (status) => {
 exports.getComplaintsByEmail = async (req, res) => {
   try {
     const email = (req.query.email || "").toString().trim();
-    if (!email) {
-      return res.status(400).json({ message: "Email is required." });
+    const phone = (req.query.phone || "").toString().trim();
+    const query = contactQuery({ email, phone });
+    if (!query) {
+      return res.status(400).json({ message: "Email or phone is required." });
     }
 
-    const complaints = await Complaint.find({ "user.email": exactEmailPattern(email) })
+    const complaints = await Complaint.find(query)
       .sort({ createdAt: -1 })
       .select("trackingId issue priority location attachments status createdAt updatedAt")
       .lean();
@@ -133,12 +145,12 @@ exports.createComplaint = async (req, res) => {
 exports.getComplaintStatsByEmail = async (req, res) => {
   try {
     const email = (req.query.email || "").toString().trim();
-    if (!email) {
-      return res.status(400).json({ message: "Email is required." });
+    const phone = (req.query.phone || "").toString().trim();
+    const baseQuery = contactQuery({ email, phone });
+    if (!baseQuery) {
+      return res.status(400).json({ message: "Email or phone is required." });
     }
 
-    const emailPattern = exactEmailPattern(email);
-    const baseQuery = { "user.email": emailPattern };
     const solvedQuery = {
       ...baseQuery,
       status: { $regex: /(solved|resolved|completed|closed)/i },

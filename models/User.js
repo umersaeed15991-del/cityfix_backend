@@ -9,8 +9,8 @@ const userSchema = new mongoose.Schema(
     },
     email: {
       type: String,
-      required: [true, "Email is required"],
       unique: true,
+      sparse: true,
       lowercase: true,
       trim: true,
       match: [/^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,3})+$/, "Please provide a valid email"],
@@ -18,7 +18,12 @@ const userSchema = new mongoose.Schema(
     phone: {
       type: String,
       trim: true,
-      // No validation - accept any phone format
+      validate: {
+        validator(value) {
+          return !value || /^\d{11}$/.test(value);
+        },
+        message: "Phone number must be exactly 11 digits",
+      },
     },
     cnic: {
       type: String,

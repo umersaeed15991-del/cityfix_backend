@@ -14,7 +14,7 @@ module.exports = function adminAuth(req, res, next) {
 
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET || "cityfix-secret");
-    if (payload.role !== "ADMIN") {
+    if (!["ADMIN", "DEPARTMENT_ADMIN"].includes(payload.role)) {
       return res.status(403).json({ error: "Forbidden" });
     }
     req.admin = payload;

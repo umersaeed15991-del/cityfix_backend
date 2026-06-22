@@ -40,25 +40,39 @@ async function nextGuestNumber() {
 
 router.post("/signup", async (req, res) => {
   try {
-    const { fullName, email, phone, password } = req.body;
+    const fullName = (req.body.fullName || "").toString().trim();
+    const email = (req.body.email || "").toString().trim().toLowerCase();
+    const phone = (req.body.phone || "").toString().trim();
+    const { password } = req.body;
 
-    // Validate required fields (phone is optional)
-    if (!fullName || !email || !password) {
+    // Validate required fields
+    if (!fullName || !phone || !password) {
       return res.status(400).json({
-        error: "Full name, email, and password are required"
+        error: "Full name, phone number, and password are required"
       });
     }
 
-    // Validate email format
+    if (!/^\d{11}$/.test(phone)) {
+      return res.status(400).json({
+        error: "Phone number must be exactly 11 digits"
+      });
+    }
+
+    // Validate email format only if provided
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (email && !emailRegex.test(email)) {
       return res.status(400).json({ error: "Invalid email format" });
     }
 
     // Check if user already exists
-    const existingUser = await User.findOne({ email });
+    const duplicateQuery = email ? { $or: [{ email }, { phone }] } : { phone };
+    const existingUser = await User.findOne(duplicateQuery);
     if (existingUser) {
-      return res.status(400).json({ error: "Email already registered" });       
+      return res.status(400).json({
+        error: existingUser.email === email && email
+          ? "Email already registered"
+          : "Phone number already registered"
+      });
     }
 
     // Hash password
@@ -67,8 +81,8 @@ router.post("/signup", async (req, res) => {
     // Create new user - phone can be any format or empty
     const user = new User({
       fullName,
-      email,
-      phone: phone || "", // Accept any phone format, default to empty string if not provided
+      ...(email ? { email } : {}),
+      phone,
       password: hashedPassword,
     });
 

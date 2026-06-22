@@ -38,8 +38,11 @@ const mapUserMessage = (message) => ({
   body: message.body || "",
   userName: message.user?.name || "",
   userEmail: message.user?.email || "",
+  userPhone: message.user?.phone || "",
   adminName: message.admin?.name || "CityFix Admin",
   adminEmail: message.admin?.email || "",
+  complaintId: message.complaint?.id || "",
+  trackingId: message.complaint?.trackingId || "",
   readAt: message.readAt,
   createdAt: message.createdAt,
   updatedAt: message.updatedAt,
@@ -62,6 +65,84 @@ const resolveDepartmentEmail = (department) => {
   const value = (department || "").toString();
   const match = departmentEmailMap.find(([pattern, email]) => email && pattern.test(value));
   return match?.[1] || process.env.DEFAULT_DEPARTMENT_EMAIL || process.env.SMTP_USER;
+};
+
+const departmentPatterns = {
+  FESCO: /fesco|electric|electricity/i,
+  WASA: /wasa|water and sanitation|sanitation agency/i,
+  SNGPL: /sngpl|gas/i,
+  FDA: /fda|development/i,
+  FWMC: /fwmc|waste|solid/i,
+  TRAFFIC: /traffic|transport|trf|tpf/i,
+  RESCUE: /rescue|1122/i,
+  POLICE: /punjab police|\bpp\b/i,
+  FIRE: /fire/i,
+  PWD: /pwd|public works/i,
+};
+
+const departmentCategoryPatterns = {
+  FESCO: /fesco|electric|electricity|street light|transformer|wire|power/i,
+  WASA: /wasa|water and sanitation|sanitation agency|water leakage|sewer|sewage|drainage|dirty water|gutter/i,
+  SNGPL: /sngpl|gas|sui gas|pipeline/i,
+  FDA: /fda|development|building|construction|encroachment/i,
+  FWMC: /fwmc|waste|solid|garbage|trash|kachra|cleaning/i,
+  TRAFFIC: /traffic|transport|trf|tpf|signal|parking/i,
+  RESCUE: /rescue|1122|ambulance|emergency|accident/i,
+  POLICE: /punjab police|\bpp\b|crime|theft|robbery|security|harassment|fight/i,
+  FIRE: /fire|fire brigade|smoke|flame|burning/i,
+  PWD: /pwd|public works|road|pothole|bridge|footpath/i,
+};
+
+const escapeRegex = (value) =>
+  value.toString().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const departmentComplaintFilter = (admin) => {
+  if (!admin || admin.role !== "DEPARTMENT_ADMIN") return {};
+
+  const department = (admin.department || "").toString().trim();
+  if (!department) return { _id: null };
+
+  const pattern =
+    departmentPatterns[department.toUpperCase()] || new RegExp(escapeRegex(department), "i");
+  const categoryPattern =
+    departmentCategoryPatterns[department.toUpperCase()] || pattern;
+
+  return {
+    $or: [
+      { "priority.aiSuggestion": pattern },
+      {
+        $and: [
+          {
+            $or: [
+              { "priority.aiSuggestion": { $exists: false } },
+              { "priority.aiSuggestion": "" },
+              { "priority.aiSuggestion": /manual/i },
+            ],
+          },
+          { "issue.category": categoryPattern },
+        ],
+      },
+    ],
+  };
+};
+
+const departmentReviewFilter = (admin) => {
+  if (!admin || admin.role !== "DEPARTMENT_ADMIN") return {};
+
+  const department = (admin.department || "").toString().trim();
+  if (!department) return { _id: null };
+
+  const pattern =
+    departmentPatterns[department.toUpperCase()] || new RegExp(escapeRegex(department), "i");
+
+  return { department: pattern };
+};
+
+const fullAdminOnly = (req, res, next) => {
+  if (req.admin?.role !== "ADMIN") {
+    return res.status(403).json({ error: "Forbidden for department admin" });
+  }
+  return next();
 };
 
 const localAttachmentPaths = (photoPaths = []) => {
@@ -121,6 +202,7 @@ router.post("/signup", async (req, res) => {
       email,
       phone: phone || "",
       password: hashedPassword,
+      role: "ADMIN",
     });
 
     return res.status(201).json({
@@ -150,7 +232,13 @@ router.post("/login", async (req, res) => {
     }
 
     const token = jwt.sign(
-      { id: admin._id, role: admin.role, email: admin.email, name: admin.name },
+      {
+        id: admin._id,
+        role: admin.role,
+        email: admin.email,
+        name: admin.name,
+        department: admin.department || "",
+      },
       process.env.JWT_SECRET || "cityfix-secret",
       { expiresIn: "7d" }
     );
@@ -164,6 +252,7 @@ router.post("/login", async (req, res) => {
         name: admin.name,
         email: admin.email,
         phone: admin.phone,
+        department: admin.department || "",
         createdAt: admin.createdAt,
       },
     });
@@ -173,8 +262,26 @@ router.post("/login", async (req, res) => {
 });
 
 // Dashboard stats
-router.get("/dashboard", adminAuth, async (_req, res) => {
+router.get("/dashboard", adminAuth, async (req, res) => {
   try {
+    const complaintFilter = departmentComplaintFilter(req.admin);
+    const resolvedFilter = {
+      ...complaintFilter,
+      status: { $regex: /resolved|completed|closed/i },
+    };
+    const pendingFilter = {
+      ...complaintFilter,
+      status: { $regex: /pending/i },
+    };
+    const submittedFilter = {
+      ...complaintFilter,
+      status: { $regex: /submitted/i },
+    };
+    const inProgressFilter = {
+      ...complaintFilter,
+      status: { $regex: /in-progress|active/i },
+    };
+
     const [
       totalUsers,
       totalComplaints,
@@ -184,11 +291,11 @@ router.get("/dashboard", adminAuth, async (_req, res) => {
       inProgressComplaints,
     ] = await Promise.all([
       User.countDocuments(),
-      Complaint.countDocuments(),
-      Complaint.countDocuments({ status: { $regex: /resolved|completed|closed/i } }),
-      Complaint.countDocuments({ status: { $regex: /pending/i } }),
-      Complaint.countDocuments({ status: { $regex: /submitted/i } }),
-      Complaint.countDocuments({ status: { $regex: /in-progress|active/i } }),
+      Complaint.countDocuments(complaintFilter),
+      Complaint.countDocuments(resolvedFilter),
+      Complaint.countDocuments(pendingFilter),
+      Complaint.countDocuments(submittedFilter),
+      Complaint.countDocuments(inProgressFilter),
     ]);
 
     const activeComplaints =
@@ -212,7 +319,7 @@ router.get("/dashboard", adminAuth, async (_req, res) => {
 });
 
 // List users
-router.get("/users", adminAuth, async (_req, res) => {
+router.get("/users", adminAuth, fullAdminOnly, async (_req, res) => {
   try {
     const users = await User.find({})
       .sort({ createdAt: -1 })
@@ -237,7 +344,7 @@ router.get("/users", adminAuth, async (_req, res) => {
   }
 });
 
-router.patch("/users/:id", adminAuth, async (req, res) => {
+router.patch("/users/:id", adminAuth, fullAdminOnly, async (req, res) => {
   try {
     const userId = req.params.id;
     const fullName = (req.body?.fullName || req.body?.name || "").toString().trim();
@@ -287,7 +394,7 @@ router.patch("/users/:id", adminAuth, async (req, res) => {
   }
 });
 
-router.delete("/users/:id", adminAuth, async (req, res) => {
+router.delete("/users/:id", adminAuth, fullAdminOnly, async (req, res) => {
   try {
     const user = await User.findByIdAndDelete(req.params.id);
     if (!user) {
@@ -299,7 +406,7 @@ router.delete("/users/:id", adminAuth, async (req, res) => {
   }
 });
 
-router.get("/messages", adminAuth, async (_req, res) => {
+router.get("/messages", adminAuth, fullAdminOnly, async (_req, res) => {
   try {
     const messages = await UserMessage.find({})
       .sort({ createdAt: -1 })
@@ -310,7 +417,7 @@ router.get("/messages", adminAuth, async (_req, res) => {
   }
 });
 
-router.post("/messages", adminAuth, async (req, res) => {
+router.post("/messages", adminAuth, fullAdminOnly, async (req, res) => {
   try {
     const userId = (req.body?.userId || "").toString().trim();
     const subject =
@@ -322,7 +429,7 @@ router.post("/messages", adminAuth, async (req, res) => {
       return res.status(400).json({ error: "User and message are required" });
     }
 
-    const user = await User.findById(userId).select("fullName email");
+    const user = await User.findById(userId).select("fullName email phone");
     if (!user) {
       return res.status(404).json({ error: "User not found" });
     }
@@ -331,7 +438,8 @@ router.post("/messages", adminAuth, async (req, res) => {
       user: {
         id: user._id,
         name: user.fullName || "",
-        email: user.email,
+        email: user.email || "",
+        phone: user.phone || "",
       },
       admin: {
         id: req.admin?.id,
@@ -351,10 +459,98 @@ router.post("/messages", adminAuth, async (req, res) => {
   }
 });
 
-// List reviews
-router.get("/reviews", adminAuth, async (_req, res) => {
+router.post("/complaints/:id/message", adminAuth, async (req, res) => {
   try {
-    const reviews = await Review.find({}).sort({ createdAt: -1 }).limit(200);
+    const body = (req.body?.body || "").toString().trim();
+    const subject =
+      (req.body?.subject || "Update about your CityFix complaint")
+        .toString()
+        .trim() || "Update about your CityFix complaint";
+
+    if (!body) {
+      return res.status(400).json({ error: "Message body is required" });
+    }
+
+    const complaint = await Complaint.findOne({
+      _id: req.params.id,
+      ...departmentComplaintFilter(req.admin),
+    });
+
+    if (!complaint) {
+      return res.status(404).json({ error: "Complaint not found" });
+    }
+
+    const email = (complaint.user?.email || "").toString().trim().toLowerCase();
+    const phone = (complaint.user?.phone || "").toString().trim();
+    const userQuery = [];
+    if (email) userQuery.push({ email });
+    if (phone) userQuery.push({ phone });
+
+    if (!userQuery.length) {
+      return res.status(400).json({ error: "Complaint user contact is missing" });
+    }
+
+    const user = await User.findOne({ $or: userQuery }).select("fullName email phone");
+    if (!user) {
+      return res.status(404).json({ error: "Complaint user not found" });
+    }
+
+    const message = await UserMessage.create({
+      user: {
+        id: user._id,
+        name: user.fullName || complaint.user?.name || "",
+        email: user.email || email || "",
+        phone: user.phone || phone || "",
+      },
+      admin: {
+        id: req.admin?.id,
+        name: req.admin?.name || "CityFix Admin",
+        email: req.admin?.email || "",
+      },
+      complaint: {
+        id: complaint._id,
+        trackingId: complaint.trackingId || "",
+      },
+      subject,
+      body,
+    });
+
+    return res.status(201).json({
+      message: "Message sent successfully",
+      data: mapUserMessage(message),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/complaints/:id/messages", adminAuth, async (req, res) => {
+  try {
+    const complaint = await Complaint.findOne({
+      _id: req.params.id,
+      ...departmentComplaintFilter(req.admin),
+    }).select("_id");
+
+    if (!complaint) {
+      return res.status(404).json({ error: "Complaint not found" });
+    }
+
+    const messages = await UserMessage.find({ "complaint.id": complaint._id })
+      .sort({ createdAt: -1 })
+      .limit(100);
+
+    return res.json(messages.map(mapUserMessage));
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// List reviews
+router.get("/reviews", adminAuth, async (req, res) => {
+  try {
+    const reviews = await Review.find(departmentReviewFilter(req.admin))
+      .sort({ createdAt: -1 })
+      .limit(200);
     return res.json(reviews.map(mapReview));
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -383,9 +579,9 @@ router.patch("/reviews/:id/post", adminAuth, async (req, res) => {
 });
 
 // List complaints
-router.get("/complaints", adminAuth, async (_req, res) => {
+router.get("/complaints", adminAuth, async (req, res) => {
   try {
-    const complaints = await Complaint.find({})
+    const complaints = await Complaint.find(departmentComplaintFilter(req.admin))
       .sort({ createdAt: -1 })
       .select("trackingId issue priority user location attachments status createdAt updatedAt");
 
@@ -460,7 +656,7 @@ router.post("/complaints/:id/send-to-department", adminAuth, async (req, res) =>
 router.patch("/complaints/:id/status", adminAuth, async (req, res) => {
   try {
     const nextStatus = (req.body?.status || "").toString().trim();
-    const allowed = ["In-Progress", "Completed", "Resolved", "Pending"];
+    const allowed = ["In-Progress", "Completed", "Resolved", "Pending", "Rejected"];
     if (!allowed.some((status) => status.toLowerCase() === nextStatus.toLowerCase())) {
       return res.status(400).json({ error: "Invalid complaint status" });
     }
